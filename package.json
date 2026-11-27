@@ -1,0 +1,27 @@
+{
+  "name": "zerohungerhub",
+  "version": "1.0.0",
+  "description": "ZERO HUNGER HUB – Smart Food Donation and Redistribution System",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "prestart": "npm run build",
+    "start": "node backend/server.js",
+    "dev": "node scripts/dev.js",
+    "dev:backend": "node --watch backend/server.js",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "test:scenario": "node backend/test_e2e_scenario.js",
+    "test:part10": "node backend/test_part10_workflow.js"
+  },
+  "keywords": [
+    "food-donation",
+    "zero-hunger",
+    "gps-tracking",
+    "smart-redistribution",
+    "food-safety"
+  ],
+  "author": "Zero Hunger Hub Team",
+  "license": "MIT"
+}
