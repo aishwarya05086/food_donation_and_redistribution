@@ -1,8 +1,18 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const envFile = path.join(__dirname, '.env');
+if (fs.existsSync(envFile)) {
+  process.loadEnvFile(envFile);
+}
+require('./config/security').validateSecurityEnvironment();
+
 const express = require('express');
 const http = require('http');
-const path = require('path');
 const cors = require('cors');
 const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const { get } = require('./db/database');
+const { JWT_SECRET } = require('./middleware/auth');
 
 const { scanAndExpireDonations } = require('./utils/expiry');
 
@@ -12,6 +22,7 @@ const requestRoutes = require('./routes/requests');
 const ngoRoutes = require('./routes/ngo');
 const volunteerRoutes = require('./routes/volunteers');
 const trackingRoutes = require('./routes/tracking');
+const locationRoutes = require('./routes/location');
 const notificationRoutes = require('./routes/notifications');
 const reportRoutes = require('./routes/reports');
 const adminRoutes = require('./routes/admin');
@@ -28,6 +39,42 @@ const io = new Server(server, {
 });
 
 app.set('io', io);
+
+io.use((socket, next) => {
+  const token = socket.handshake.auth && socket.handshake.auth.token;
+  if (!token) {
+    next(new Error('Authentication token required'));
+    return;
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, JWT_SECRET);
+  } catch {
+    next(new Error('Invalid or expired authentication token'));
+    return;
+  }
+
+  const user = get('SELECT id, role FROM Users WHERE id = ?', [decoded.id]);
+  if (!user || user.role !== decoded.role) {
+    next(new Error('Authenticated user not found'));
+    return;
+  }
+  socket.data.user = user;
+  socket.data.ngo = user.role === 'NGO'
+    ? get('SELECT id FROM NGOs WHERE user_id = ?', [user.id])
+    : null;
+  socket.data.donor = user.role === 'DONOR'
+    ? get('SELECT id FROM Donors WHERE user_id = ?', [user.id])
+    : null;
+  socket.data.receiver = user.role === 'RECEIVER'
+    ? get('SELECT id FROM Receivers WHERE user_id = ?', [user.id])
+    : null;
+  socket.data.volunteer = user.role === 'VOLUNTEER'
+    ? get('SELECT id FROM Volunteers WHERE user_id = ?', [user.id])
+    : null;
+  next();
+});
 
 // Middleware
 app.use(cors());
@@ -48,6 +95,7 @@ app.use('/api/requests', requestRoutes);
 app.use('/api/ngo', ngoRoutes);
 app.use('/api/volunteers', volunteerRoutes);
 app.use('/api/tracking', trackingRoutes);
+app.use('/api/location', locationRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/admin', adminRoutes);
@@ -81,26 +129,51 @@ app.get('*', (req, res, next) => {
 io.on('connection', (socket) => {
   // console.log('Socket client connected:', socket.id);
 
-  // User room subscription
   socket.on('join:user', (userId) => {
-    if (userId) socket.join(`user_${userId}`);
-  });
-
-  // Role room subscription
-  socket.on('join:role', (role) => {
-    if (role) socket.join(`role_${role}`);
-  });
-
-  // Tracking room subscription
-  socket.on('join:tracking', (assignmentId) => {
-    if (assignmentId) socket.join(`tracking_${assignmentId}`);
-  });
-
-  // Volunteer live GPS broadcast
-  socket.on('volunteer:location_update', (data) => {
-    if (data && data.assignmentId) {
-      io.to(`tracking_${data.assignmentId}`).emit('tracking:live', data);
+    if (Number(userId) === socket.data.user.id) {
+      socket.join(`user_${socket.data.user.id}`);
     }
+  });
+
+  socket.on('join:role', (role) => {
+    if (role && String(role).toUpperCase() === socket.data.user.role) {
+      socket.join(`role_${socket.data.user.role}`);
+    }
+  });
+
+  socket.on('join:tracking', (assignmentId) => {
+    const assignment = get(`
+      SELECT va.id, va.assigned_by_ngo_id, r.ngo_id,
+             du.id as donor_user_id, ru.id as receiver_user_id, vu.id as volunteer_user_id
+      FROM Volunteer_Assignments va
+      JOIN Food_Requests r ON va.request_id = r.id
+      JOIN Food_Donations d ON va.donation_id = d.id
+      JOIN Donors dn ON d.donor_id = dn.id
+      JOIN Users du ON dn.user_id = du.id
+      JOIN Receivers rc ON r.receiver_id = rc.id
+      JOIN Users ru ON rc.user_id = ru.id
+      JOIN Volunteers v ON va.volunteer_id = v.id
+      JOIN Users vu ON v.user_id = vu.id
+      WHERE va.id = ?
+    `, [assignmentId]);
+    if (!assignment) {
+      socket.emit('tracking:access_denied', { assignmentId });
+      return;
+    }
+
+    const user = socket.data.user;
+    const isAuthorized =
+      user.role === 'ADMIN' ||
+      (user.role === 'DONOR' && assignment.donor_user_id === user.id) ||
+      (user.role === 'RECEIVER' && assignment.receiver_user_id === user.id) ||
+      (user.role === 'VOLUNTEER' && assignment.volunteer_user_id === user.id) ||
+      (user.role === 'NGO' && socket.data.ngo &&
+        (assignment.ngo_id === socket.data.ngo.id || assignment.assigned_by_ngo_id === socket.data.ngo.id));
+    if (!isAuthorized) {
+      socket.emit('tracking:access_denied', { assignmentId });
+      return;
+    }
+    socket.join(`tracking_${assignment.id}`);
   });
 
   socket.on('disconnect', () => {

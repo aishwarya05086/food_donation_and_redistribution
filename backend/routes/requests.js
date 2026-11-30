@@ -3,7 +3,7 @@ const router = express.Router();
 const { all, get, run } = require('../db/database');
 const { authenticateToken, authorizeRoles } = require('../middleware/auth');
 const { calculateFreshness } = require('../utils/expiry');
-const { evaluateDeliveryFeasibility, calculateHaversineDistance } = require('../utils/geo');
+const { isValidCoordinates, evaluateDeliveryFeasibility, calculateHaversineDistance } = require('../utils/geo');
 const { createNotification, notifyRole } = require('../utils/notifications');
 const { sendSms } = require('../utils/sms');
 const { calculateOSRMRouting } = require('../utils/geo');
@@ -54,6 +54,9 @@ router.post('/', authenticateToken, authorizeRoles('RECEIVER'), (req, res) => {
     if (!donation) {
       return res.status(404).json({ error: 'Food donation not found' });
     }
+    if (!isValidCoordinates(donation.pickup_lat, donation.pickup_lng) || !donation.pickup_address?.trim()) {
+      return res.status(400).json({ error: 'This donation has no valid pickup location. The donor must update its address before it can be requested.' });
+    }
 
     // Check status
     if (donation.status === 'COMPLETED' || donation.status === 'CANCELLED' || donation.status === 'EXPIRED' || donation.status === 'FULLY_ALLOCATED') {
@@ -68,8 +71,15 @@ router.post('/', authenticateToken, authorizeRoles('RECEIVER'), (req, res) => {
       const updatedDonation = getFullDonation(donation.id);
       const io = req.app.get('io');
       if (io) {
-        io.emit('donation:expired', { donationId: donation.id, donationCode: donation.donation_code, foodName: donation.food_name });
-        io.emit('donation:updated', updatedDonation);
+        const donorUser = get('SELECT user_id FROM Donors WHERE id = ?', [donation.donor_id]);
+        io.to('role_RECEIVER')
+          .to('role_NGO')
+          .to(`user_${donorUser.user_id}`)
+          .emit('donation:expired', { donationId: donation.id, donationCode: donation.donation_code, foodName: donation.food_name });
+        io.to('role_RECEIVER')
+          .to('role_NGO')
+          .to(`user_${donorUser.user_id}`)
+          .emit('donation:updated', updatedDonation);
       }
       return res.status(400).json({ error: 'Food has reached or passed its safe consumption deadline. Request cannot be accepted for health safety.' });
     }
@@ -85,10 +95,10 @@ router.post('/', authenticateToken, authorizeRoles('RECEIVER'), (req, res) => {
     // Coordinates
     const recLat = receiver_lat != null ? parseFloat(receiver_lat) : (req.user.latitude != null ? parseFloat(req.user.latitude) : null);
     const recLng = receiver_lng != null ? parseFloat(receiver_lng) : (req.user.longitude != null ? parseFloat(req.user.longitude) : null);
-    if (recLat == null || recLng == null || !Number.isFinite(recLat) || !Number.isFinite(recLng)) {
+    const recAddress = typeof receiver_address === 'string' ? receiver_address.trim() : '';
+    if (!isValidCoordinates(recLat, recLng) || !recAddress) {
       return res.status(400).json({ error: 'A valid receiver latitude and longitude are required. Detect or select your location first.' });
     }
-    const recAddress = receiver_address || req.user.address || 'Receiver Premises';
     const recPhone = receiver_phone || req.user.phone;
 
     // 4. Check Smart Feasibility (Travel time + buffer vs Safe consumption time)
@@ -224,11 +234,17 @@ router.post('/', authenticateToken, authorizeRoles('RECEIVER'), (req, res) => {
     };
 
     if (io) {
-      io.emit('request:created', fullRequestPayload);
-      io.emit('donation:updated', {
-        ...updatedDonation,
-        freshness: calculateFreshness(updatedDonation.prep_date, updatedDonation.prep_time, updatedDonation.consume_before_time)
-      });
+      io.to('role_NGO')
+        .to(`user_${donorUser.user_id}`)
+        .to(`user_${req.user.id}`)
+        .emit('request:created', fullRequestPayload);
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${donorUser.user_id}`)
+        .emit('donation:updated', {
+          ...updatedDonation,
+          freshness: calculateFreshness(updatedDonation.prep_date, updatedDonation.prep_time, updatedDonation.consume_before_time)
+        });
     }
 
     return res.status(201).json({
@@ -391,6 +407,11 @@ router.get('/receiver/my', authenticateToken, authorizeRoles('RECEIVER'), (req, 
       LEFT JOIN Volunteers v ON va.volunteer_id = v.id
       LEFT JOIN Users vu ON v.user_id = vu.id
       LEFT JOIN Location_Tracking lt ON va.id = lt.assignment_id
+        AND lt.status_label LIKE 'Live GPS:%'
+        AND lt.id = (
+          SELECT MAX(id) FROM Location_Tracking
+          WHERE assignment_id = va.id AND status_label LIKE 'Live GPS:%'
+        )
       WHERE r.receiver_id = ?
       ORDER BY r.id DESC
     `, [receiverId]);
@@ -514,10 +535,19 @@ router.post('/:id/confirm-receipt', authenticateToken, authorizeRoles('RECEIVER'
         requestId,
         status: 'DELIVERED'
       });
-      io.emit('donation:updated', {
-        ...updatedDonation,
-        freshness: calculateFreshness(updatedDonation.prep_date, updatedDonation.prep_time, updatedDonation.consume_before_time)
-      });
+      io.to('role_NGO')
+        .to(`user_${donorUser.id}`)
+        .to(`user_${req.user.id}`)
+        .emit('donation:updated', {
+          ...updatedDonation,
+          freshness: calculateFreshness(updatedDonation.prep_date, updatedDonation.prep_time, updatedDonation.consume_before_time)
+        });
+      if (request.assignment_id) {
+        io.to(`tracking_${request.assignment_id}`).emit('tracking:stopped', {
+          assignmentId: Number(request.assignment_id),
+          status: 'DELIVERED'
+        });
+      }
     }
 
     return res.json({

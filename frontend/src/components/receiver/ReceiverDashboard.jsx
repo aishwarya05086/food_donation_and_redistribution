@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { socketService } from '../../services/socket';
+import LocationPicker from '../LocationPicker';
+import { isValidCoordinates } from '../../services/location';
 import { 
   Compass, 
   MapPin, 
@@ -20,7 +22,6 @@ import {
   Sparkles,
   AlertCircle
 } from 'lucide-react';
-import LeafletMap from '../LeafletMap';
 
 export default function ReceiverDashboard({ initialTab = 'overview', onTrackDelivery }) {
   const { 
@@ -28,7 +29,8 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
     userLocation, 
     requestLocation, 
     locationPermission, 
-    setManualLocation 
+    setManualLocation,
+    setUserLocation
   } = useAuth();
   
   const [viewMode, setViewMode] = useState(initialTab === 'map_discovery' ? 'map' : 'list'); // 'list' | 'map'
@@ -53,11 +55,6 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [requestError, setRequestError] = useState('');
   const [requestSuccess, setRequestSuccess] = useState(null);
-
-  // Manual Coordinates Input
-  const [manualLat, setManualLat] = useState('');
-  const [manualLng, setManualLng] = useState('');
-  const [manualName, setManualName] = useState(user?.profile?.organization_name || 'Selected Receiver Location');
 
   // Load Initial Data from Backend
   const loadData = async () => {
@@ -216,7 +213,10 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
 
   const handleSubmitRequest = async (e) => {
     e.preventDefault();
-    if (userLocation?.lat == null || userLocation?.lng == null) {
+    if (
+      !isValidCoordinates(userLocation?.lat, userLocation?.lng) ||
+      !userLocation?.address?.trim()
+    ) {
       setRequestError('Select or detect your delivery location before requesting food.');
       setShowLocationModal(true);
       return;
@@ -266,11 +266,6 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
     }
   };
 
-  const handleApplyManualLocation = (lat, lng, name) => {
-    setManualLocation(lat, lng, name);
-    setShowLocationModal(false);
-  };
-
   // Map Markers for OpenStreetMap
   const mapMarkers = [
     ...(userLocation?.lat != null && userLocation?.lng != null ? [{
@@ -291,7 +286,7 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
           <b style="color: #15803d;">${d.donor_name}</b><br/>
           <strong>${d.food_name}</strong><br/>
           <span>Available: <b>${d.available_quantity} ${d.unit}</b> (${d.food_category})</span><br/>
-          <span style="color: #64748b; font-size: 11px;">Distance: <b>${d.distanceKm != null ? `${d.distanceKm} km` : 'Calculated'}</b></span><br/>
+          <span style="color: #64748b; font-size: 11px;">Straight-line distance: <b>${d.distanceKm != null ? `${d.distanceKm} km` : 'Unavailable'}</b></span><br/>
           <span style="color: #059669; font-weight: bold; font-size: 11px;">${d.freshness?.label || 'Safe'}</span>
         </div>
       `
@@ -585,9 +580,9 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
                       </div>
 
                       <div className="p-2.5 bg-slate-50 rounded-xl">
-                        <span className="text-[10px] font-semibold text-slate-400 uppercase block">Distance & ETA</span>
+                        <span className="text-[10px] font-semibold text-slate-400 uppercase block">Straight-line Distance & ETA</span>
                         <span className="font-extrabold text-brand-700 text-sm">
-                          {d.distanceKm != null ? `${d.distanceKm} KM` : 'Calculating...'}
+                          {d.distanceKm != null ? `${d.distanceKm} KM` : 'Unavailable'}
                         </span>
                         <span className="text-[10px] text-slate-500 block">
                           ETA: ~{d.feasibility?.totalMissionMinutes || 20} mins
@@ -671,7 +666,7 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
                       <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-3">
                         <span>Donor: <strong>{r.donor_name}</strong></span>
                         <span>•</span>
-                        <span>Distance: {r.distanceKm != null ? `${r.distanceKm} km` : 'Nearby'}</span>
+                        <span>Straight-line distance: {r.distanceKm != null ? `${r.distanceKm} km` : 'Unavailable'}</span>
                         {r.volunteer_name && (
                           <>
                             <span>•</span>
@@ -796,7 +791,7 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-700">
-                    Distance: <strong>{selectedDonation.distanceKm != null ? `${selectedDonation.distanceKm} km` : 'Nearby'}</strong> • Estimated Travel Time: <strong>~{selectedDonation.feasibility?.totalMissionMinutes || 20} mins</strong> • Consume Before: <strong>{selectedDonation.consume_before_time}</strong>.
+                    Straight-line distance: <strong>{selectedDonation.distanceKm != null ? `${selectedDonation.distanceKm} km` : 'Unavailable'}</strong> • Estimated Travel Time: <strong>~{selectedDonation.feasibility?.totalMissionMinutes || 20} mins</strong> • Consume Before: <strong>{selectedDonation.consume_before_time}</strong>.
                   </p>
                 </div>
 
@@ -819,15 +814,18 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
                   </p>
                 </div>
 
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Delivery Destination Address *</label>
-                  <input
-                    type="text"
-                    required
-                    defaultValue={user?.address || 'Hope Haven Children Orphanage, Shanti Nagar, Bengaluru'}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
-                </div>
+                <LocationPicker
+                  label="Delivery Destination Address"
+                  value={userLocation}
+                  markerType="receiver"
+                  onChange={(location) => {
+                    if (isValidCoordinates(location?.lat, location?.lng)) {
+                      setManualLocation(location.lat, location.lng, location.address);
+                    } else {
+                      setUserLocation(location);
+                    }
+                  }}
+                />
 
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Remarks & Beneficiary Notes</label>
@@ -871,61 +869,19 @@ export default function ReceiverDashboard({ initialTab = 'overview', onTrackDeli
               </button>
             </div>
 
-            <div className="my-4 space-y-3">
-              <span className="font-bold text-slate-700 block">Predefined Shelter Hubs:</span>
-              <div className="space-y-2">
-                {presetHubs.map((h, i) => (
-                  <button
-                    key={i}
-                    onClick={() => handleApplyManualLocation(h.lat, h.lng, h.name)}
-                    className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-brand-500 hover:bg-brand-50/50 transition flex items-center justify-between"
-                  >
-                    <div>
-                      <p className="font-bold text-slate-800">{h.name}</p>
-                      <p className="text-[11px] text-slate-400 font-mono">{h.lat}, {h.lng}</p>
-                    </div>
-                    <span className="text-xs font-bold text-brand-600">Select</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="pt-2 border-t border-slate-100">
-                <span className="font-bold text-slate-700 block mb-2">Or Click on Map to Set Coordinates:</span>
-                <div className="h-44 rounded-xl overflow-hidden border border-slate-200">
-                  <LeafletMap
-                    center={[parseFloat(manualLat), parseFloat(manualLng)]}
-                    zoom={13}
-                    markers={[{ lat: parseFloat(manualLat), lng: parseFloat(manualLng), type: 'receiver', title: 'Selected Location' }]}
-                    onLocationSelect={(lat, lng) => {
-                      setManualLat(lat.toFixed(6));
-                      setManualLng(lng.toFixed(6));
-                    }}
-                    style={{ height: '176px' }}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2 mt-2">
-                  <input
-                    type="text"
-                    value={manualLat}
-                    onChange={(e) => setManualLat(e.target.value)}
-                    placeholder="Latitude"
-                    className="p-2 rounded-lg border border-slate-200 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={manualLng}
-                    onChange={(e) => setManualLng(e.target.value)}
-                    placeholder="Longitude"
-                    className="p-2 rounded-lg border border-slate-200 text-xs"
-                  />
-                </div>
-                <button
-                  onClick={() => handleApplyManualLocation(parseFloat(manualLat), parseFloat(manualLng), manualName)}
-                  className="w-full mt-3 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow"
-                >
-                  Apply Custom GPS Coordinates
-                </button>
-              </div>
+            <div className="my-4">
+              <LocationPicker
+                label="Receiver Location"
+                value={userLocation}
+                markerType="receiver"
+                onChange={(location) => {
+                  if (isValidCoordinates(location?.lat, location?.lng)) {
+                    setManualLocation(location.lat, location.lng, location.address);
+                  } else {
+                    setUserLocation(location);
+                  }
+                }}
+              />
             </div>
           </div>
         </div>

@@ -1,10 +1,8 @@
 const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../config/security');
 const { get } = require('../db/database');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'development-only-zero-hunger-hub-secret';
-if (!process.env.JWT_SECRET) {
-  console.warn('JWT_SECRET is not configured. Set it before production deployment.');
-}
+const JWT_SECRET = getJwtSecret();
 
 function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];

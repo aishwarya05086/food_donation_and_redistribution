@@ -453,7 +453,7 @@ function seedInitialData() {
   `);
 
   insertNotif.run(ngo1Res.lastInsertRowid, 'NGO', 'New Surplus Donation Available', 'Royal Grand Marriage Hall listed 30 kg surplus wedding feast.', 'INFO', 'DONATION', don1.lastInsertRowid);
-  insertNotif.run(receiver1Res.lastInsertRowid, 'RECEIVER', 'Nearby Food Available', '30 kg vegetarian cooked feast is available within 3.5 km.', 'SUCCESS', 'DONATION', don1.lastInsertRowid);
+  insertNotif.run(receiver1Res.lastInsertRowid, 'RECEIVER', 'Nearby Food Available', '30 kg vegetarian cooked feast is available. Check the dashboard for its current location and calculated distance.', 'SUCCESS', 'DONATION', don1.lastInsertRowid);
   insertNotif.run(vol1Res.lastInsertRowid, 'VOLUNTEER', 'Welcome to Zero Hunger Hub', 'You are ready to accept nearby food rescue tasks.', 'INFO', null, null);
 
   console.log('Seeding complete! Ready for all 4 roles + admin.');

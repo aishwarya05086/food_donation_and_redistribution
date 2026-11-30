@@ -71,6 +71,14 @@ router.post('/register', (req, res) => {
     if (lat != null && !isValidCoordinates(lat, lng)) {
       return res.status(400).json({ error: 'A valid latitude and longitude are required.' });
     }
+    if (role === 'RECEIVER' && (
+      lat == null ||
+      lng == null ||
+      typeof address !== 'string' ||
+      !address.trim()
+    )) {
+      return res.status(400).json({ error: 'A receiver address and valid coordinates are required. Detect or geocode a location first.' });
+    }
 
     const userRes = run(`
       INSERT INTO Users (email, password_hash, full_name, phone, role, address, latitude, longitude, is_verified)
@@ -271,14 +279,6 @@ router.get('/demo-users', (req, res) => {
       name: 'Rahul Sharma (Bike)',
       badge: 'Active GPS Delivery'
     },
-    {
-      role: 'ADMIN',
-      title: 'Platform Administrator',
-      email: 'admin@zerohunger.org',
-      password: 'password123',
-      name: 'System Administrator',
-      badge: 'All Modules & Analytics'
-    }
   ];
 
   return res.json(demoAccounts);

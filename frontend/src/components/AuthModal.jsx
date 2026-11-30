@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { X, Lock, Mail, User, Phone, MapPin, Building, ShieldCheck, Bike, Sparkles } from 'lucide-react';
+import { X, Lock, Mail, User, Phone, Building, ShieldCheck, Bike, Sparkles } from 'lucide-react';
+import LocationPicker from './LocationPicker';
+import { isValidCoordinates } from '../services/location';
 
 export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', initialMode = 'login' }) {
-  const { login, register, userLocation, locationError, requestLocation } = useAuth();
+  const { login, register, userLocation, setUserLocation } = useAuth();
   const [mode, setMode] = useState(initialMode); // 'login' | 'register'
   const [role, setRole] = useState(initialRole);
   const [loading, setLoading] = useState(false);
@@ -15,7 +17,7 @@ export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', init
     password: '',
     full_name: '',
     phone: '',
-    address: 'Bengaluru Central, Karnataka',
+    address: '',
     // Donor
     organization_name: '',
     donor_type: 'Restaurant',
@@ -43,10 +45,7 @@ export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', init
     setRole(initialRole);
     if (initialRole === 'ADMIN') setMode('login');
     setError('');
-    if (initialMode === 'register') {
-      requestLocation();
-    }
-  }, [isOpen, initialMode, initialRole, requestLocation]);
+  }, [isOpen, initialMode, initialRole]);
 
   const demoAccounts = {
     DONOR: { email: 'donor@zerohunger.org', pass: 'password123', label: 'Royal Grand Marriage Hall' },
@@ -78,6 +77,12 @@ export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', init
       } else {
         if (role === 'ADMIN') {
           throw new Error('Administrator accounts cannot be registered publicly.');
+        }
+        if (
+          role === 'RECEIVER' &&
+          (!isValidCoordinates(userLocation?.lat, userLocation?.lng) || !userLocation?.address)
+        ) {
+          throw new Error('Select or detect your receiver location before registering.');
         }
         await register({
           ...formData,
@@ -357,42 +362,16 @@ export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', init
                 </div>
               )}
 
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">Premises Address</label>
-                <div className="relative">
-                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder="e.g. Palace Cross Road, Bengaluru"
-                    value={formData.address}
-                    onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-700">
-                    {userLocation
-                      ? `Location captured: ${userLocation.lat.toFixed(6)}, ${userLocation.lng.toFixed(6)}`
-                      : 'Capture your location to enable nearby food matching.'}
-                  </p>
-                  {locationError && (
-                    <p className="text-xs text-rose-700 mt-1" role="status">{locationError}</p>
-                  )}
-                  {userLocation?.isManual && (
-                    <p className="text-[11px] text-slate-500 mt-1">Using manually selected map coordinates.</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={requestLocation}
-                  className="shrink-0 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  {userLocation ? 'Refresh GPS' : 'Get GPS'}
-                </button>
-              </div>
+              <LocationPicker
+                label="Premises Location"
+                required={role === 'RECEIVER'}
+                markerType={role === 'DONOR' ? 'donor' : role === 'RECEIVER' ? 'receiver' : 'user'}
+                value={userLocation}
+                onChange={(location) => {
+                  setUserLocation(location);
+                  setFormData((previous) => ({ ...previous, address: location.address }));
+                }}
+              />
             </>
           )}
 
@@ -447,7 +426,6 @@ export default function AuthModal({ isOpen, onClose, initialRole = 'DONOR', init
                 onClick={() => {
                   setMode('register');
                   setError('');
-                  if (!userLocation) requestLocation();
                 }}
                 className="font-bold text-brand-600 hover:text-brand-700 hover:underline"
               >

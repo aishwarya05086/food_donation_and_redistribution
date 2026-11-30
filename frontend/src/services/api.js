@@ -66,12 +66,16 @@ export const api = {
   // Donations
   async getDonations(params = {}) {
     const query = new URLSearchParams(params).toString();
-    const res = await fetch(`${API_BASE}/donations?${query}`);
+    const res = await fetch(`${API_BASE}/donations?${query}`, {
+      headers: getHeaders()
+    });
     return handleResponse(res);
   },
 
   async getDonationDetails(id) {
-    const res = await fetch(`${API_BASE}/donations/${id}`);
+    const res = await fetch(`${API_BASE}/donations/${id}`, {
+      headers: getHeaders()
+    });
     return handleResponse(res);
   },
 
@@ -232,16 +236,19 @@ export const api = {
     return handleResponse(res);
   },
 
-  async updateVolunteerLocation(assignmentId, latitude, longitude, speed = 25) {
+  async updateVolunteerLocation(assignmentId, latitude, longitude, speed) {
+    const location = {
+      assignment_id: assignmentId,
+      latitude,
+      longitude
+    };
+    if (speed != null && Number.isFinite(Number(speed))) {
+      location.speed = Number(speed);
+    }
     const res = await fetch(`${API_BASE}/volunteers/location`, {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({
-        assignment_id: assignmentId,
-        latitude,
-        longitude,
-        speed
-      })
+      body: JSON.stringify(location)
     });
     return handleResponse(res);
   },
@@ -256,15 +263,8 @@ export const api = {
 
   // Tracking
   async getTracking(id) {
-    const res = await fetch(`${API_BASE}/tracking/${id}`);
-    return handleResponse(res);
-  },
-
-  async simulateTrackingStep(assignmentId, progressPercent) {
-    const res = await fetch(`${API_BASE}/tracking/${assignmentId}/simulate-step`, {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify({ progressPercent })
+    const res = await fetch(`${API_BASE}/tracking/${id}`, {
+      headers: getHeaders()
     });
     return handleResponse(res);
   },

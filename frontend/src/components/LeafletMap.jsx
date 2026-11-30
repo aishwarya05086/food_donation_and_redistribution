@@ -56,6 +56,9 @@ export default function LeafletMap({
   const mapInstanceRef = useRef(null);
   const markersLayerRef = useRef(null);
   const routeLayerRef = useRef(null);
+  const markerInstancesRef = useRef(new Map());
+  const onLocationSelectRef = useRef(onLocationSelect);
+  onLocationSelectRef.current = onLocationSelect;
 
   // Initialize Map
   useEffect(() => {
@@ -84,7 +87,7 @@ export default function LeafletMap({
       // Click event for coordinate picker
       if (onLocationSelect) {
         map.on('click', (e) => {
-          onLocationSelect(e.latlng.lat, e.latlng.lng);
+          onLocationSelectRef.current?.(e.latlng.lat, e.latlng.lng);
         });
       }
 
@@ -96,6 +99,7 @@ export default function LeafletMap({
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        markerInstancesRef.current.clear();
       }
     };
   }, []);
@@ -104,11 +108,10 @@ export default function LeafletMap({
   useEffect(() => {
     if (!mapInstanceRef.current || !markersLayerRef.current) return;
 
-    markersLayerRef.current.clearLayers();
-
+    const activeKeys = new Set();
     const bounds = [];
 
-    markers.forEach((m) => {
+    markers.forEach((m, index) => {
       if (m.lat == null || m.lng == null || m.lat === '' || m.lng === '') return;
       const latitude = Number(m.lat);
       const longitude = Number(m.lng);
@@ -124,14 +127,42 @@ export default function LeafletMap({
       else if (m.type === 'volunteer') icon = volunteerIcon;
       else if (m.type === 'user') icon = userLocationIcon;
 
-      const marker = L.marker([latitude, longitude], { icon });
-
-      if (m.popup) {
-        marker.bindPopup(m.popup);
+      const key = m.key || `${m.type || 'marker'}-${index}`;
+      activeKeys.add(key);
+      let marker = markerInstancesRef.current.get(key);
+      if (!marker) {
+        marker = L.marker([latitude, longitude], {
+          icon,
+          draggable: Boolean(onLocationSelect)
+        });
+        if (onLocationSelect) {
+          marker.on('dragend', (event) => {
+            const point = event.target.getLatLng();
+            onLocationSelectRef.current?.(point.lat, point.lng);
+          });
+        }
+        marker.addTo(markersLayerRef.current);
+        markerInstancesRef.current.set(key, marker);
+      } else {
+        marker.setLatLng([latitude, longitude]);
+        marker.setIcon(icon);
       }
 
-      marker.addTo(markersLayerRef.current);
+      if (m.popup) {
+        if (marker.getPopup()) marker.setPopupContent(m.popup);
+        else marker.bindPopup(m.popup);
+      } else if (marker.getPopup()) {
+        marker.unbindPopup();
+      }
+
       bounds.push([latitude, longitude]);
+    });
+
+    markerInstancesRef.current.forEach((marker, key) => {
+      if (!activeKeys.has(key)) {
+        markersLayerRef.current.removeLayer(marker);
+        markerInstancesRef.current.delete(key);
+      }
     });
 
     // Fit map bounds if multiple markers

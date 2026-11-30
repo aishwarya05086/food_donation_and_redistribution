@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { socketService } from '../../services/socket';
+import LocationPicker from '../LocationPicker';
+import { isValidCoordinates } from '../../services/location';
 import { 
   PlusCircle, 
   Clock, 
@@ -18,7 +20,6 @@ import {
   X,
   Navigation
 } from 'lucide-react';
-import LeafletMap from '../LeafletMap';
 
 export default function DonorDashboard({ initialTab = 'overview', onTrackDelivery }) {
   const { user, userLocation } = useAuth();
@@ -56,7 +57,7 @@ export default function DonorDashboard({ initialTab = 'overview', onTrackDeliver
     consume_before_time: dynamic.consumeTime,
     people_served: '',
     description: '',
-    pickup_address: user?.address || 'Palace Cross Road, Bengaluru',
+    pickup_address: user?.address || '',
     pickup_lat: userLocation?.lat ?? '',
     pickup_lng: userLocation?.lng ?? '',
     donor_phone: user?.phone || '+91 98765 11111',
@@ -139,6 +140,13 @@ export default function DonorDashboard({ initialTab = 'overview', onTrackDeliver
   const handleCreateDonation = async (e) => {
     e.preventDefault();
     setFormMsg({ type: '', text: '' });
+    if (
+      !formData.pickup_address.trim() ||
+      !isValidCoordinates(formData.pickup_lat, formData.pickup_lng)
+    ) {
+      setFormMsg({ type: 'error', text: 'Select or detect a valid pickup address and location before submitting.' });
+      return;
+    }
     setSubmitting(true);
 
     try {
@@ -712,48 +720,21 @@ export default function DonorDashboard({ initialTab = 'overview', onTrackDeliver
               {/* Field 12, 13, 14: Pickup Address, GPS Pin, Phone */}
               <div className="space-y-2">
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">12. Pickup Address *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Royal Grand Convention Hall, Palace Cross Rd, Bengaluru"
-                    value={formData.pickup_address}
-                    onChange={(e) => setFormData({ ...formData, pickup_address: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  <LocationPicker
+                    label="12. Pickup Address / GPS Location"
+                    value={{
+                      address: formData.pickup_address,
+                      lat: formData.pickup_lat,
+                      lng: formData.pickup_lng
+                    }}
+                    markerType="donor"
+                    onChange={(location) => setFormData((previous) => ({
+                      ...previous,
+                      pickup_address: location.address,
+                      pickup_lat: location.lat ?? '',
+                      pickup_lng: location.lng ?? ''
+                    }))}
                   />
-                </div>
-
-                {/* Field 13: GPS Pin Drop & Map */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="font-bold text-slate-700">13. GPS Pickup Location (Pin Drop) *</label>
-                    <span className="text-[11px] text-brand-600 font-mono font-bold">
-                      {formData.pickup_lat !== '' && formData.pickup_lng !== ''
-                        ? `${Number(formData.pickup_lat).toFixed(4)}, ${Number(formData.pickup_lng).toFixed(4)}`
-                        : 'Click the map to set coordinates'}
-                    </span>
-                  </div>
-                  <div className="h-44 rounded-xl overflow-hidden border border-slate-200">
-                    <LeafletMap
-                      center={
-                        formData.pickup_lat !== '' && formData.pickup_lng !== ''
-                          ? [Number(formData.pickup_lat), Number(formData.pickup_lng)]
-                          : [12.9716, 77.5946]
-                      }
-                      zoom={14}
-                      markers={[{
-                        lat: formData.pickup_lat,
-                        lng: formData.pickup_lng,
-                        title: 'Food Pickup Location',
-                        type: 'donor',
-                        popup: 'Pickup Point: ' + formData.pickup_address
-                      }]}
-                      onLocationSelect={(lat, lng) => {
-                        setFormData((prev) => ({ ...prev, pickup_lat: lat, pickup_lng: lng }));
-                      }}
-                      style={{ height: '176px' }}
-                    />
-                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 pt-1">

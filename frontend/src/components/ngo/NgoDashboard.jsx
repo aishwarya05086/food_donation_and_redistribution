@@ -341,7 +341,7 @@ export default function NgoDashboard({ initialTab = 'overview', onTrackDelivery 
                         {item.receiver_address}
                       </div>
                       <span className="text-[10px] font-semibold text-brand-700">
-                        Dist: ~{item.routeDistanceKm || '3.5'} km
+                        Straight-line distance: {item.routeDistanceKm == null ? 'Unavailable' : `${item.routeDistanceKm} km`}
                       </span>
                     </td>
                     <td className="py-3 px-4">

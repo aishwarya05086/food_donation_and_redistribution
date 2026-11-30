@@ -155,12 +155,19 @@ function scanAndExpireDonations(io) {
 
         // Notify donor and NGOs
         if (io) {
-          io.emit('donation:expired', {
+          const donorUser = get('SELECT user_id FROM Donors WHERE id = ?', [don.donor_id]);
+          io.to('role_RECEIVER')
+            .to('role_NGO')
+            .to(`user_${donorUser.user_id}`)
+            .emit('donation:expired', {
             donationId: don.id,
             donationCode: don.donation_code,
             foodName: don.food_name
           });
-          io.emit('donation:updated', updatedDon);
+          io.to('role_RECEIVER')
+            .to('role_NGO')
+            .to(`user_${donorUser.user_id}`)
+            .emit('donation:updated', updatedDon);
         }
       }
     }

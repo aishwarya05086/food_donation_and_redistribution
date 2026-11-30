@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { all, get, run } = require('../db/database');
 const { authenticateToken, authorizeRoles } = require('../middleware/auth');
-const { calculateHaversineDistance, evaluateDeliveryFeasibility } = require('../utils/geo');
+const { isValidCoordinates, calculateHaversineDistance, evaluateDeliveryFeasibility } = require('../utils/geo');
 const { calculateFreshness } = require('../utils/expiry');
 const { createNotification, notifyRole } = require('../utils/notifications');
 
@@ -47,7 +47,7 @@ function getFullDonation(id) {
 }
 
 // 1. Get all available donations (with GPS discovery, filters, and freshness)
-router.get('/', (req, res) => {
+router.get('/', authenticateToken, authorizeRoles('RECEIVER', 'NGO', 'ADMIN'), (req, res) => {
   try {
     const {
       lat,
@@ -115,8 +115,8 @@ router.get('/', (req, res) => {
         const feasibility = evaluateDeliveryFeasibility({
           donorLat: row.pickup_lat,
           donorLng: row.pickup_lng,
-          receiverLat: userLat ?? (row.pickup_lat + 0.03),
-          receiverLng: userLng ?? (row.pickup_lng + 0.03),
+          receiverLat: userLat,
+          receiverLng: userLng,
           remainingSafeHours: freshness.remainingHours,
           vehicleType: 'Bike'
         });
@@ -159,7 +159,7 @@ router.get('/', (req, res) => {
 });
 
 // 2. Get single donation details with complete history & active assignment tracking
-router.get('/:id', (req, res) => {
+router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'ADMIN'), (req, res) => {
   try {
     const donation = getFullDonation(req.params.id) || get(`
       SELECT d.*, dn.organization_name as donor_name, dn.donor_type, dn.contact_person as donor_contact_person, dn.fssai_number, u.email as donor_email
@@ -171,6 +171,9 @@ router.get('/:id', (req, res) => {
 
     if (!donation) {
       return res.status(404).json({ error: 'Food donation not found' });
+    }
+    if (req.user.role === 'DONOR' && donation.donor_id !== req.donor.id) {
+      return res.status(403).json({ error: 'You are not authorized to view this donation.' });
     }
 
     const freshness = calculateFreshness(donation.prep_date, donation.prep_time, donation.consume_before_time);
@@ -238,7 +241,7 @@ router.post('/', authenticateToken, authorizeRoles('DONOR'), upload.single('food
 
     const lat = pickup_lat != null ? parseFloat(pickup_lat) : (req.user.latitude != null ? parseFloat(req.user.latitude) : null);
     const lng = pickup_lng != null ? parseFloat(pickup_lng) : (req.user.longitude != null ? parseFloat(req.user.longitude) : null);
-    if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if (!isValidCoordinates(lat, lng) || typeof pickup_address !== 'string' || !pickup_address.trim()) {
       return res.status(400).json({ error: 'A valid pickup latitude and longitude are required. Detect or select your location first.' });
     }
     const quantity = parseFloat(available_quantity);
@@ -338,7 +341,10 @@ router.post('/', authenticateToken, authorizeRoles('DONOR'), upload.single('food
     // Broadcast Socket.io event for real-time live updates across all dashboards!
     const io = req.app.get('io');
     if (io) {
-      io.emit('donation:created', fullDonationPayload);
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${req.user.id}`)
+        .emit('donation:created', fullDonationPayload);
     }
 
     return res.status(201).json({
@@ -429,7 +435,11 @@ router.put('/:id', authenticateToken, authorizeRoles('DONOR', 'ADMIN'), (req, re
     // Broadcast Socket.io event in real time!
     const io = req.app.get('io');
     if (io) {
-      io.emit('donation:updated', fullPayload);
+      const donorUser = get('SELECT user_id FROM Donors WHERE id = ?', [donation.donor_id]);
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${donorUser.user_id}`)
+        .emit('donation:updated', fullPayload);
     }
 
     return res.json({
@@ -474,8 +484,15 @@ router.delete('/:id', authenticateToken, authorizeRoles('DONOR', 'ADMIN'), (req,
     // Broadcast cancellation in real-time to all dashboards!
     const io = req.app.get('io');
     if (io) {
-      io.emit('donation:cancelled', { id: donation.id, donation_code: donation.donation_code });
-      io.emit('donation:updated', cancelledDonation);
+      const donorUser = get('SELECT user_id FROM Donors WHERE id = ?', [donation.donor_id]);
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${donorUser.user_id}`)
+        .emit('donation:cancelled', { id: donation.id, donation_code: donation.donation_code });
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${donorUser.user_id}`)
+        .emit('donation:updated', cancelledDonation);
     }
 
     return res.json({ message: 'Donation has been cancelled', donation: cancelledDonation });

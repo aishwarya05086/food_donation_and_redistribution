@@ -62,6 +62,11 @@ router.get('/dashboard', authenticateToken, authorizeRoles('VOLUNTEER'), (req, r
       JOIN Donors dn ON d.donor_id = dn.id
       JOIN Receivers rc ON r.receiver_id = rc.id
       LEFT JOIN Location_Tracking lt ON va.id = lt.assignment_id
+        AND lt.status_label LIKE 'Live GPS:%'
+        AND lt.id = (
+          SELECT MAX(id) FROM Location_Tracking
+          WHERE assignment_id = va.id AND status_label LIKE 'Live GPS:%'
+        )
       WHERE va.volunteer_id = ?
       ORDER BY va.id DESC
     `, [volId]);
@@ -132,7 +137,8 @@ router.get('/tasks/available', authenticateToken, authorizeRoles('VOLUNTEER'), (
       JOIN Receivers rc ON r.receiver_id = rc.id
       LEFT JOIN Volunteer_Assignments va ON r.id = va.request_id
       WHERE r.status IN ('REQUESTED', 'APPROVED', 'VOLUNTEER_ASSIGNED')
-        AND (va.id IS NULL OR va.volunteer_id = ? OR va.status = 'ASSIGNED')
+        AND va.volunteer_id = ?
+        AND va.status = 'ASSIGNED'
       ORDER BY r.id DESC
     `, [vol.id]);
 
@@ -288,23 +294,12 @@ router.post('/assignments/:id/accept', authenticateToken, authorizeRoles('VOLUNT
 router.put('/assignments/:id/status', authenticateToken, authorizeRoles('VOLUNTEER'), upload.single('proof_photo'), async (req, res) => {
   try {
     const assignmentId = req.params.id;
-    const { status, notes, current_lat, current_lng } = req.body;
+    const { status, notes } = req.body;
     const volId = req.volunteer.id;
 
     const validStatuses = ['EN_ROUTE_PICKUP', 'PICKED_UP', 'EN_ROUTE_DELIVERY', 'DELIVERED'];
     if (!validStatuses.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
-    }
-
-    const hasCurrentLat = current_lat != null && current_lat !== '';
-    const hasCurrentLng = current_lng != null && current_lng !== '';
-    if (hasCurrentLat !== hasCurrentLng) {
-      return res.status(400).json({ error: 'Current latitude and longitude must be provided together.' });
-    }
-    const currentLatitude = hasCurrentLat ? Number(current_lat) : null;
-    const currentLongitude = hasCurrentLng ? Number(current_lng) : null;
-    if (hasCurrentLat && !isValidCoordinates(currentLatitude, currentLongitude)) {
-      return res.status(400).json({ error: 'A valid current latitude and longitude are required.' });
     }
 
     const assignment = get(`
@@ -348,21 +343,6 @@ router.put('/assignments/:id/status', authenticateToken, authorizeRoles('VOLUNTE
     run(`UPDATE Food_Requests SET status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`, [status, assignment.request_id]);
     if (status === 'DELIVERED') {
       run(`UPDATE Volunteers SET is_available = 1 WHERE id = ?`, [volId]);
-    }
-
-    // Update Volunteer location if provided
-    if (hasCurrentLat) {
-      run(`
-        UPDATE Location_Tracking
-        SET current_lat = ?, current_lng = ?, status_label = ?, updated_at = datetime('now', 'localtime')
-        WHERE assignment_id = ?
-      `, [currentLatitude, currentLongitude, `Status: ${status}`, assignmentId]);
-      
-      run(`
-        UPDATE Volunteers
-        SET current_lat = ?, current_lng = ?
-        WHERE id = ?
-      `, [currentLatitude, currentLongitude, volId]);
     }
 
     // Add History
@@ -436,13 +416,19 @@ router.put('/assignments/:id/status', authenticateToken, authorizeRoles('VOLUNTE
         volunteerName: req.user.full_name,
         volunteerPhone: req.user.phone,
         notes,
-        current_lat: currentLatitude,
-        current_lng: currentLongitude
+        current_lat: null,
+        current_lng: null
       });
       io.emit('request:updated', {
         requestId: assignment.request_id,
         status
       });
+      if (status === 'DELIVERED') {
+        io.to(`tracking_${assignmentId}`).emit('tracking:stopped', {
+          assignmentId: Number(assignmentId),
+          status
+        });
+      }
     }
 
     return res.json({
@@ -458,11 +444,11 @@ router.put('/assignments/:id/status', authenticateToken, authorizeRoles('VOLUNTE
 // 5. Update Live Volunteer Location (Periodic GPS broadcast)
 router.post('/location', authenticateToken, authorizeRoles('VOLUNTEER'), async (req, res) => {
   try {
-    const { assignment_id, latitude, longitude, speed = 25.0 } = req.body;
+    const { assignment_id, latitude, longitude, speed } = req.body;
     const volId = req.volunteer.id;
 
-    if (latitude == null || longitude == null) {
-      return res.status(400).json({ error: 'Latitude and longitude are required' });
+    if (!assignment_id || latitude == null || longitude == null) {
+      return res.status(400).json({ error: 'An active assignment ID, latitude, and longitude are required.' });
     }
 
     const lat = Number(latitude);
@@ -471,78 +457,82 @@ router.post('/location', authenticateToken, authorizeRoles('VOLUNTEER'), async (
       return res.status(400).json({ error: 'A valid latitude and longitude are required.' });
     }
 
-    // Update volunteer table
-    run(`UPDATE Volunteers SET current_lat = ?, current_lng = ? WHERE id = ?`, [lat, lng, volId]);
+    const assignment = get(`
+      SELECT va.*, r.receiver_lat, r.receiver_lng, d.pickup_lat, d.pickup_lng
+      FROM Volunteer_Assignments va
+      JOIN Food_Requests r ON va.request_id = r.id
+      JOIN Food_Donations d ON va.donation_id = d.id
+      WHERE va.id = ? AND va.volunteer_id = ?
+        AND va.status IN ('ACCEPTED', 'EN_ROUTE_PICKUP', 'PICKED_UP', 'EN_ROUTE_DELIVERY')
+    `, [assignment_id, volId]);
+    if (!assignment) {
+      return res.status(403).json({ error: 'Location updates are allowed only for your active assigned delivery.' });
+    }
 
-    let distRem = 0;
-    let etaMin = 0;
+    const targetLat = assignment.status === 'ACCEPTED' || assignment.status === 'EN_ROUTE_PICKUP'
+      ? assignment.pickup_lat
+      : assignment.receiver_lat;
+    const targetLng = assignment.status === 'ACCEPTED' || assignment.status === 'EN_ROUTE_PICKUP'
+      ? assignment.pickup_lng
+      : assignment.receiver_lng;
+    const route = await calculateOSRMRouting(
+      { lat, lng },
+      { lat: targetLat, lng: targetLng }
+    );
+    const straightLineRemainingKm = calculateHaversineDistance(lat, lng, targetLat, targetLng);
+    const distRem = route ? route.roadDistanceKm : straightLineRemainingKm;
+    const etaMin = route
+      ? route.durationMinutes
+      : estimateTravelMinutes(distRem, req.volunteer.vehicle_type);
+    const speedKmh = speed == null || !Number.isFinite(Number(speed))
+      ? null
+      : Number(speed);
 
-    if (assignment_id) {
-      const assignment = get(`
-        SELECT va.*, r.receiver_lat, r.receiver_lng, d.pickup_lat, d.pickup_lng
-        FROM Volunteer_Assignments va
-        JOIN Food_Requests r ON va.request_id = r.id
-        JOIN Food_Donations d ON va.donation_id = d.id
-        WHERE va.id = ?
-      `, [assignment_id]);
+    run(`
+      UPDATE Volunteers SET current_lat = ?, current_lng = ? WHERE id = ?
+    `, [lat, lng, volId]);
+    run(`
+      UPDATE Users
+      SET latitude = ?, longitude = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `, [lat, lng, req.user.id]);
 
-      if (assignment) {
-        // Target is donor if before pickup, or receiver if after pickup
-        const targetLat = assignment.status === 'EN_ROUTE_PICKUP' || assignment.status === 'ASSIGNED' || assignment.status === 'ACCEPTED'
-          ? assignment.pickup_lat
-          : assignment.receiver_lat;
-        const targetLng = assignment.status === 'EN_ROUTE_PICKUP' || assignment.status === 'ASSIGNED' || assignment.status === 'ACCEPTED'
-          ? assignment.pickup_lng
-          : assignment.receiver_lng;
-
-        const route = await calculateOSRMRouting(
-          { lat, lng },
-          { lat: targetLat, lng: targetLng }
-        );
-        if (route) {
-          distRem = route.roadDistanceKm;
-          etaMin = route.durationMinutes;
-        } else {
-          distRem = calculateHaversineDistance(lat, lng, targetLat, targetLng) || 0;
-          etaMin = estimateTravelMinutes(distRem, req.volunteer.vehicle_type);
-        }
-
-        const existingTrack = get('SELECT id FROM Location_Tracking WHERE assignment_id = ?', [assignment_id]);
-        if (existingTrack) {
-          run(`
-            UPDATE Location_Tracking
-            SET current_lat = ?, current_lng = ?, speed_kmh = ?, distance_remaining_km = ?, eta_minutes = ?, status_label = ?, updated_at = datetime('now', 'localtime')
-            WHERE id = ?
-          `, [lat, lng, parseFloat(speed), distRem, etaMin, `Live GPS: ${assignment.status}`, existingTrack.id]);
-        } else {
-          run(`
-            INSERT INTO Location_Tracking (
-              assignment_id, volunteer_id, current_lat, current_lng, speed_kmh, distance_remaining_km, eta_minutes, status_label
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `, [
-            assignment_id,
-            volId,
-            lat,
-            lng,
-            parseFloat(speed),
-            distRem,
-            etaMin,
-            `Live GPS: ${assignment.status}`
-          ]);
-        }
-      }
+    const existingTrack = get('SELECT id FROM Location_Tracking WHERE assignment_id = ? ORDER BY id DESC LIMIT 1', [assignment_id]);
+    if (existingTrack) {
+      run(`
+        UPDATE Location_Tracking
+        SET current_lat = ?, current_lng = ?, speed_kmh = ?, distance_remaining_km = ?, eta_minutes = ?,
+            status_label = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `, [lat, lng, speedKmh, distRem, etaMin, `Live GPS: ${assignment.status}`, existingTrack.id]);
+    } else {
+      run(`
+        INSERT INTO Location_Tracking (
+          assignment_id, volunteer_id, current_lat, current_lng, speed_kmh, distance_remaining_km, eta_minutes, status_label
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        assignment_id,
+        volId,
+        lat,
+        lng,
+        speedKmh,
+        distRem,
+        etaMin,
+        `Live GPS: ${assignment.status}`
+      ]);
     }
 
     const trackingPayload = {
-      assignmentId: assignment_id,
+      assignmentId: Number(assignment_id),
       volunteerId: volId,
       volunteerName: req.user.full_name,
       volunteerPhone: req.user.phone,
       lat,
       lng,
-      speed: parseFloat(speed),
+      speed: speedKmh,
       distanceRemainingKm: distRem,
       etaMinutes: etaMin,
+      statusLabel: `Live GPS: ${assignment.status}`,
       updatedAt: new Date().toISOString()
     };
 

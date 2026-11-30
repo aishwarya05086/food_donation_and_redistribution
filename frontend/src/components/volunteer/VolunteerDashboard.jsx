@@ -13,14 +13,12 @@ import {
   AlertCircle, 
   Sparkles, 
   Camera,
-  Play,
-  RotateCcw,
   Radio
 } from 'lucide-react';
 import LeafletMap from '../LeafletMap';
 
 export default function VolunteerDashboard({ initialTab = 'overview', onTrackDelivery }) {
-  const { user, userLocation } = useAuth();
+  const { user } = useAuth();
   const [data, setData] = useState({ stats: {}, assignments: [] });
   const [availableTasks, setAvailableTasks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,10 +30,7 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
   const [statusNotes, setStatusNotes] = useState('');
   const [proofFile, setProofFile] = useState(null);
 
-  // Simulation & Periodic Tracking State
-  const [simulating, setSimulating] = useState(false);
-  const [simProgress, setSimProgress] = useState(0);
-  const [autoTrackingActive, setAutoTrackingActive] = useState(true);
+  // Active-delivery GPS state
   const [lastGpsPingTime, setLastGpsPingTime] = useState(null);
   const [gpsTrackingError, setGpsTrackingError] = useState('');
 
@@ -59,6 +54,8 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
         setActiveAssignment(inProgress);
       } else if (dash.assignments?.length > 0) {
         setActiveAssignment(dash.assignments[0]);
+      } else {
+        setActiveAssignment(null);
       }
     } catch (err) {
       console.error('Failed to load volunteer data:', err);
@@ -96,19 +93,24 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
     };
   }, []);
 
-  // Broadcast verified device coordinates every 6 seconds during an active mission.
+  // Share real device GPS only while this volunteer has an active delivery.
   useEffect(() => {
-    if (!activeAssignment || !autoTrackingActive) return;
+    if (!activeAssignment) return;
     const isMissionActive = ['ACCEPTED', 'EN_ROUTE_PICKUP', 'PICKED_UP', 'EN_ROUTE_DELIVERY'].includes(activeAssignment.status);
     if (!isMissionActive) return;
 
     let active = true;
+    let lastSentAt = 0;
     const reportPosition = async (position) => {
+      const now = Date.now();
+      if (now - lastSentAt < 6000) return;
+      lastSentAt = now;
       try {
         await api.updateVolunteerLocation(
           activeAssignment.id,
           position.coords.latitude,
-          position.coords.longitude
+          position.coords.longitude,
+          position.coords.speed == null ? null : position.coords.speed * 3.6
         );
         if (active) {
           setLastGpsPingTime(new Date().toLocaleTimeString());
@@ -120,30 +122,31 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
       }
     };
     const handleLocationError = (err) => {
-      const message = `Unable to read live GPS location: ${err.message}`;
+      const messages = {
+        1: 'Location permission was denied. Allow GPS access to share your live position during this delivery.',
+        2: 'Device GPS is unavailable. Live delivery tracking cannot update until GPS is available.',
+        3: 'GPS location timed out. Waiting for the next device location update.'
+      };
+      const message = messages[err.code] || `Unable to read live GPS location: ${err.message}`;
       console.warn(message, err);
       if (active) setGpsTrackingError(message);
     };
-    const captureAndReport = () => {
-      if (!navigator.geolocation) {
-        setGpsTrackingError('This browser does not support live GPS tracking.');
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        reportPosition,
-        handleLocationError,
-        { timeout: 8000, enableHighAccuracy: true, maximumAge: 3000 }
-      );
-    };
+    if (!navigator.geolocation) {
+      setGpsTrackingError('This browser does not support live GPS tracking.');
+      return;
+    }
 
-    captureAndReport();
-    const intervalId = setInterval(captureAndReport, 6000);
+    const watchId = navigator.geolocation.watchPosition(
+      reportPosition,
+      handleLocationError,
+      { timeout: 15000, enableHighAccuracy: true, maximumAge: 3000 }
+    );
 
     return () => {
       active = false;
-      clearInterval(intervalId);
+      navigator.geolocation.clearWatch(watchId);
     };
-  }, [activeAssignment?.id, activeAssignment?.status, autoTrackingActive]);
+  }, [activeAssignment?.id, activeAssignment?.status]);
 
   const handleToggleAvailability = async () => {
     try {
@@ -174,11 +177,6 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
       if (proofFile) {
         formData.append('proof_photo', proofFile);
       }
-      if (userLocation?.lat != null && userLocation?.lng != null) {
-        formData.append('current_lat', userLocation.lat);
-        formData.append('current_lng', userLocation.lng);
-      }
-
       await api.updateAssignmentStatus(activeAssignment.id, formData);
       setStatusNotes('');
       setProofFile(null);
@@ -190,30 +188,15 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
     }
   };
 
-  // Run a live GPS movement simulation
-  const handleSimulateGPSMove = async () => {
-    if (!activeAssignment) return;
-    setSimulating(true);
-
-    const nextProgress = simProgress >= 100 ? 25 : simProgress + 25;
-    setSimProgress(nextProgress);
-
-    try {
-      await api.simulateTrackingStep(activeAssignment.id, nextProgress);
-      loadVolunteerData();
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setSimulating(false);
-    }
-  };
-
   const { stats = {}, assignments = [] } = data;
 
   // Active mission route coordinates for Leaflet
-  const liveLatitude = activeAssignment?.live_lat ?? userLocation?.lat;
-  const liveLongitude = activeAssignment?.live_lng ?? userLocation?.lng;
-  const hasLiveCoordinates = liveLatitude != null && liveLongitude != null;
+  const liveLatitude = activeAssignment?.live_lat;
+  const liveLongitude = activeAssignment?.live_lng;
+  const hasLiveCoordinates = liveLatitude != null &&
+    liveLongitude != null &&
+    Number.isFinite(Number(liveLatitude)) &&
+    Number.isFinite(Number(liveLongitude));
   const activeRoute = activeAssignment
     ? [
         [activeAssignment.pickup_lat, activeAssignment.pickup_lng],
@@ -225,6 +208,7 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
   const activeMarkers = activeAssignment
     ? [
         {
+          key: `pickup-${activeAssignment.id}`,
           lat: activeAssignment.pickup_lat,
           lng: activeAssignment.pickup_lng,
           type: 'donor',
@@ -232,6 +216,7 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
           popup: `<b>Pickup: ${activeAssignment.donor_name}</b><br/>${activeAssignment.pickup_address}`
         },
         {
+          key: `receiver-${activeAssignment.id}`,
           lat: activeAssignment.receiver_lat,
           lng: activeAssignment.receiver_lng,
           type: 'receiver',
@@ -239,6 +224,7 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
           popup: `<b>Dropoff: ${activeAssignment.receiver_name}</b><br/>${activeAssignment.receiver_address}`
         },
         ...(hasLiveCoordinates ? [{
+          key: `volunteer-${activeAssignment.id}`,
           lat: liveLatitude,
           lng: liveLongitude,
           type: 'volunteer',
@@ -359,7 +345,7 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
                 </div>
 
                 <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-slate-500">
-                  <span>Distance: <strong>~{activeAssignment.distPickupToDeliveryKm || 3.5} km</strong></span>
+                  <span>Straight-line distance: <strong>{activeAssignment.distPickupToDeliveryKm == null ? 'Unavailable' : `${activeAssignment.distPickupToDeliveryKm} km`}</strong></span>
                   <span>Safe Deadline: <strong className="text-emerald-700">{activeAssignment.consume_before_time}</strong></span>
                 </div>
               </div>
@@ -407,40 +393,20 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
                 </div>
               </div>
 
-              {/* Live Demonstration Simulator Step Button */}
+              {/* Live device GPS transmitter */}
               <div className="p-3 bg-amber-50 rounded-2xl border border-amber-200 space-y-2">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="font-bold text-xs text-amber-900 block flex items-center gap-1">
-                      <Radio className={`w-3.5 h-3.5 ${autoTrackingActive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
-                      🛰️ Live GPS Auto-Transmitter: {autoTrackingActive ? 'Active (Every 6s)' : 'Paused'}
+                      <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                      🛰️ Live GPS Auto-Transmitter: Active (updates about every 6s)
                     </span>
                     <span className="text-[11px] text-amber-700">
                       {gpsTrackingError || (lastGpsPingTime
                         ? `Last GPS location sent at ${lastGpsPingTime}`
-                        : 'Waiting for a verified device GPS location.')}
+                        : 'Waiting for device GPS permission and a verified location.')}
                     </span>
                   </div>
-                  <button
-                    onClick={() => setAutoTrackingActive(!autoTrackingActive)}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${
-                      autoTrackingActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {autoTrackingActive ? 'Pause Auto-GPS' : 'Resume Auto-GPS'}
-                  </button>
-                </div>
-
-                <div className="pt-2 border-t border-amber-200/60 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-600">Manual step testing:</span>
-                  <button
-                    onClick={handleSimulateGPSMove}
-                    disabled={simulating}
-                    className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1 shadow-sm"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>Step Forward (+25%)</span>
-                  </button>
                 </div>
               </div>
 
@@ -504,13 +470,13 @@ export default function VolunteerDashboard({ initialTab = 'overview', onTrackDel
                   </p>
 
                   <span className="inline-block mt-1 font-semibold text-brand-700">
-                    Route Distance: ~{t.routeDistanceKm || 3.5} km
+                    Straight-line route distance: {t.routeDistanceKm == null ? 'Unavailable' : `${t.routeDistanceKm} km`}
                   </span>
                 </div>
 
                 <div className="shrink-0">
                   <button
-                    onClick={() => handleAcceptAssignment(t.request_id)}
+                    onClick={() => handleAcceptAssignment(t.assignment_id)}
                     className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-md shadow-brand-600/20 transition"
                   >
                     Accept Pickup Mission

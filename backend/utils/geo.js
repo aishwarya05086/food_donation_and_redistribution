@@ -1,7 +1,12 @@
 // Geolocation, distance and smart ETA calculation utilities
 
 function isValidCoordinates(latitude, longitude) {
-  if (latitude == null || longitude == null) return false;
+  if (
+    !['number', 'string'].includes(typeof latitude) ||
+    !['number', 'string'].includes(typeof longitude) ||
+    latitude == null ||
+    longitude == null
+  ) return false;
   const lat = typeof latitude === 'string' && latitude.trim() === '' ? NaN : Number(latitude);
   const lng = typeof longitude === 'string' && longitude.trim() === '' ? NaN : Number(longitude);
   return Number.isFinite(lat) &&
@@ -100,7 +105,7 @@ function evaluateDeliveryFeasibility({
   vehicleType = 'Bike'
 }) {
   // 1. Volunteer to Donor distance & ETA
-  let distVolToDonor = 0;
+  let distVolToDonor = null;
   let pickupEtaMin = 10;
   if ([volunteerLat, volunteerLng, donorLat, donorLng].every((value) => value != null)) {
     const distance = calculateHaversineDistance(volunteerLat, volunteerLng, donorLat, donorLng);
@@ -112,27 +117,37 @@ function evaluateDeliveryFeasibility({
 
   // 2. Donor to Receiver distance & ETA
   const routeDistance = calculateHaversineDistance(donorLat, donorLng, receiverLat, receiverLng);
-  const distDonorToReceiver = routeDistance == null ? 3.5 : routeDistance;
-  const deliveryEtaMin = estimateTravelMinutes(distDonorToReceiver, vehicleType);
+  const distDonorToReceiver = routeDistance;
+  const deliveryEtaMin = routeDistance == null
+    ? null
+    : estimateTravelMinutes(routeDistance, vehicleType);
 
   // 3. Handling buffer (food inspection, packaging check, temperature check, loading & unloading)
   const handlingBufferMin = 12; // 12 minutes safety buffer
 
   // 4. Total mission duration
-  const totalMissionMin = pickupEtaMin + deliveryEtaMin + handlingBufferMin;
-  const totalMissionHours = Math.round((totalMissionMin / 60) * 10) / 10;
+  const totalMissionMin = deliveryEtaMin == null
+    ? null
+    : pickupEtaMin + deliveryEtaMin + handlingBufferMin;
+  const totalMissionHours = totalMissionMin == null
+    ? null
+    : Math.round((totalMissionMin / 60) * 10) / 10;
 
   // 5. Compare with safe consumption time
   const remainingSafeMin = Math.round(remainingSafeHours * 60);
-  const isSafe = totalMissionMin <= remainingSafeMin;
-  const marginMinutes = remainingSafeMin - totalMissionMin;
+  const isSafe = totalMissionMin != null && totalMissionMin <= remainingSafeMin;
+  const marginMinutes = totalMissionMin == null ? null : remainingSafeMin - totalMissionMin;
 
-  let status = 'SAFE TIME AVAILABLE';
-  let warningMessage = null;
+  let status = totalMissionMin == null ? 'LOCATION REQUIRED' : 'SAFE TIME AVAILABLE';
+  let warningMessage = totalMissionMin == null
+    ? 'Valid donor and receiver coordinates are required to assess delivery safety.'
+    : null;
 
   if (remainingSafeHours <= 0) {
     status = 'EXPIRED / UNSAFE';
     warningMessage = 'Food has passed safe consumption time. Distribution cannot proceed.';
+  } else if (totalMissionMin == null) {
+    status = 'LOCATION REQUIRED';
   } else if (!isSafe) {
     status = 'INSUFFICIENT TIME / UNSAFE';
     warningMessage = `Estimated mission time (${totalMissionMin} mins) exceeds remaining safe consumption time (${remainingSafeMin} mins). Food may spoil in transit.`;

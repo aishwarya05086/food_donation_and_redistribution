@@ -1,8 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { all, get, run } = require('../db/database');
-const { calculateHaversineDistance, estimateTravelMinutes } = require('../utils/geo');
-const { calculateOSRMRouting } = require('../utils/geo');
+const { get } = require('../db/database');
+const { isValidCoordinates, calculateHaversineDistance, estimateTravelMinutes, calculateOSRMRouting } = require('../utils/geo');
 const { calculateFreshness } = require('../utils/expiry');
 const { authenticateToken, authorizeRoles } = require('../middleware/auth');
 
@@ -25,8 +24,10 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
         va.delivery_notes,
         va.pickup_photo,
         va.delivery_photo,
+        va.assigned_by_ngo_id,
         r.id as request_id,
         r.receiver_id,
+        r.ngo_id,
         r.request_code,
         r.requested_quantity,
         r.unit,
@@ -70,6 +71,11 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
       JOIN Volunteers v ON va.volunteer_id = v.id
       JOIN Users vu ON v.user_id = vu.id
       LEFT JOIN Location_Tracking lt ON va.id = lt.assignment_id
+        AND lt.status_label LIKE 'Live GPS:%'
+        AND lt.id = (
+          SELECT MAX(id) FROM Location_Tracking
+          WHERE assignment_id = va.id AND status_label LIKE 'Live GPS:%'
+        )
       WHERE va.id = ? OR r.id = ? OR r.request_code = ?
       ORDER BY lt.id DESC
       LIMIT 1
@@ -81,7 +87,8 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
 
     const isParticipant =
       req.user.role === 'ADMIN' ||
-      (req.user.role === 'NGO' && req.ngo) ||
+      (req.user.role === 'NGO' && req.ngo &&
+        (assignment.ngo_id === req.ngo.id || assignment.assigned_by_ngo_id === req.ngo.id)) ||
       (req.user.role === 'DONOR' && req.donor && assignment.donor_id === req.donor.id) ||
       (req.user.role === 'RECEIVER' && req.receiver && assignment.receiver_id === req.receiver.id) ||
       (req.user.role === 'VOLUNTEER' && req.volunteer && assignment.volunteer_id === req.volunteer.id);
@@ -97,10 +104,10 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
     // Route coordinates
     const donorCoords = [assignment.pickup_lat, assignment.pickup_lng];
     const receiverCoords = [assignment.receiver_lat, assignment.receiver_lng];
-    const volunteerCoords = [
-      assignment.live_lat ?? assignment.pickup_lat,
-      assignment.live_lng ?? assignment.pickup_lng
-    ];
+    const hasVolunteerLocation = isValidCoordinates(assignment.live_lat, assignment.live_lng);
+    const volunteerCoords = hasVolunteerLocation
+      ? [assignment.live_lat, assignment.live_lng]
+      : null;
 
     // Distance and travel calculations
     const fullRouteDistKm = calculateHaversineDistance(
@@ -114,20 +121,27 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
       { lat: assignment.receiver_lat, lng: assignment.receiver_lng }
     );
 
-    const distToDestinationKm = calculateHaversineDistance(
-      volunteerCoords[0],
-      volunteerCoords[1],
-      assignment.receiver_lat,
-      assignment.receiver_lng
-    );
-
-    const roadRoute = await calculateOSRMRouting(
-      { lat: volunteerCoords[0], lng: volunteerCoords[1] },
-      { lat: receiverCoords[0], lng: receiverCoords[1] }
-    );
-    const etaMin = roadRoute ? roadRoute.durationMinutes : estimateTravelMinutes(distToDestinationKm, assignment.vehicle_type);
+    const distToDestinationKm = volunteerCoords
+      ? calculateHaversineDistance(
+          volunteerCoords[0],
+          volunteerCoords[1],
+          assignment.receiver_lat,
+          assignment.receiver_lng
+        )
+      : null;
+    const roadRoute = volunteerCoords
+      ? await calculateOSRMRouting(
+          { lat: volunteerCoords[0], lng: volunteerCoords[1] },
+          { lat: receiverCoords[0], lng: receiverCoords[1] }
+        )
+      : null;
+    const etaMin = roadRoute
+      ? roadRoute.durationMinutes
+      : distToDestinationKm == null
+        ? null
+        : estimateTravelMinutes(distToDestinationKm, assignment.vehicle_type);
     const distanceRemaining = roadRoute ? roadRoute.roadDistanceKm : distToDestinationKm;
-    const etaSource = roadRoute ? 'OSRM road route' : 'FALLBACK estimated straight-line route';
+    const etaSource = roadRoute ? 'OSRM road route' : distToDestinationKm == null ? null : 'Straight-line estimate';
 
     return res.json({
       ...assignment,
@@ -149,80 +163,6 @@ router.get('/:id', authenticateToken, authorizeRoles('DONOR', 'RECEIVER', 'NGO',
   } catch (err) {
     console.error('Error fetching tracking info:', err);
     return res.status(500).json({ error: 'Failed to fetch tracking data: ' + err.message });
-  }
-});
-
-// 2. Live Simulation Step Generator (Enables interactive demonstration of moving delivery truck/bike)
-router.post('/:assignmentId/simulate-step', (req, res) => {
-  try {
-    const assignmentId = req.params.assignmentId;
-    const { progressPercent = 50 } = req.body; // 0 to 100%
-
-    const assignment = get(`
-      SELECT va.*, r.receiver_lat, r.receiver_lng, d.pickup_lat, d.pickup_lng, vu.full_name as volunteer_name, vu.phone as volunteer_phone, v.id as vol_id
-      FROM Volunteer_Assignments va
-      JOIN Food_Requests r ON va.request_id = r.id
-      JOIN Food_Donations d ON va.donation_id = d.id
-      JOIN Volunteers v ON va.volunteer_id = v.id
-      JOIN Users vu ON v.user_id = vu.id
-      WHERE va.id = ?
-    `, [assignmentId]);
-
-    if (!assignment) {
-      return res.status(404).json({ error: 'Assignment not found' });
-    }
-
-    const ratio = Math.min(1.0, Math.max(0.0, parseFloat(progressPercent) / 100));
-
-    // Linear interpolation with slight curve for realism
-    const lat = assignment.pickup_lat + (assignment.receiver_lat - assignment.pickup_lat) * ratio;
-    const lng = assignment.pickup_lng + (assignment.receiver_lng - assignment.pickup_lng) * ratio;
-
-    const distRem = calculateHaversineDistance(lat, lng, assignment.receiver_lat, assignment.receiver_lng);
-    const etaMin = Math.round(distRem * 2.5);
-
-    run(`
-      INSERT INTO Location_Tracking (
-        assignment_id, volunteer_id, current_lat, current_lng, speed_kmh, distance_remaining_km, eta_minutes, status_label
-      ) VALUES (?, ?, ?, ?, 28.0, ?, ?, ?)
-    `, [
-      assignmentId,
-      assignment.vol_id,
-      lat,
-      lng,
-      distRem,
-      etaMin,
-      `Simulated In-Transit (${Math.round(ratio * 100)}%)`
-    ]);
-
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`tracking_${assignmentId}`).emit('tracking:live', {
-        assignmentId,
-        volunteerId: assignment.vol_id,
-        volunteerName: assignment.volunteer_name,
-        volunteerPhone: assignment.volunteer_phone,
-        lat,
-        lng,
-        speed: 28.0,
-        distanceRemainingKm: distRem,
-        etaMinutes: etaMin,
-        statusLabel: `In Transit (${Math.round(ratio * 100)}%)`,
-        updatedAt: new Date().toISOString()
-      });
-    }
-
-    return res.json({
-      message: 'Simulation step applied',
-      lat,
-      lng,
-      distanceRemainingKm: distRem,
-      etaMinutes: etaMin,
-      progressPercent: Math.round(ratio * 100)
-    });
-  } catch (err) {
-    console.error('Error during simulation step:', err);
-    return res.status(500).json({ error: 'Failed to run simulation step' });
   }
 });
 

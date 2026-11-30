@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api } from '../services/api';
 import { socketService } from '../services/socket';
+import { getCurrentPosition, reverseGeocode } from '../services/location';
 
 const AuthContext = createContext(null);
 
@@ -24,44 +25,36 @@ export function AuthProvider({ children }) {
   const [notifications, setNotifications] = useState([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
 
-  // Request browser GPS location
+  // Request browser GPS location only after an explicit user action.
   const requestLocation = useCallback(() => {
-    if ('geolocation' in navigator) {
-      setLocationError('');
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const loc = {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-            address: 'Verified Device GPS Location',
-            isManual: false
-          };
-          setUserLocation(loc);
-          setLocationPermission('granted');
+    setLocationError('');
+    getCurrentPosition()
+      .then(async (position) => {
+        const loc = {
+          lat: Number(position.coords.latitude.toFixed(6)),
+          lng: Number(position.coords.longitude.toFixed(6)),
+          address: await reverseGeocode(position.coords.latitude, position.coords.longitude),
+          isManual: false
+        };
+        setUserLocation(loc);
+        setLocationPermission('granted');
 
-          // If logged in, update on server
-          if (token) {
-            api.updateLocation(loc.lat, loc.lng, loc.address).catch((err) => {
-              const message = `GPS was captured but could not be saved to your account: ${err.message}`;
-              console.error(message, err);
-              setLocationError(message);
-            });
+        if (token) {
+          try {
+            await api.updateLocation(loc.lat, loc.lng, loc.address);
+          } catch (err) {
+            const message = `GPS was captured but could not be saved to your account: ${err.message}`;
+            console.error(message, err);
+            setLocationError(message);
           }
-        },
-        (err) => {
-          const message = err.code === 1
-            ? 'Location permission was denied. Allow location access in your browser settings and try again.'
-            : `Unable to determine your location: ${err.message}`;
-          console.warn(message, err);
-          setLocationPermission('denied');
-          setLocationError(message);
-        },
-        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
-      );
-    } else {
-      setLocationPermission('denied');
-      setLocationError('This browser does not support GPS geolocation.');
-    }
+        }
+      })
+      .catch((err) => {
+        const message = err.message || 'Unable to determine your current location.';
+        console.warn(message, err);
+        setLocationPermission(err.code === 1 ? 'denied' : 'prompt');
+        setLocationError(message);
+      });
   }, [token]);
 
   // Set manual location (used when GPS is unavailable, denied, or for cross-testing)
@@ -118,12 +111,6 @@ export function AuthProvider({ children }) {
 
     init();
   }, [token]);
-
-  useEffect(() => {
-    if (user) {
-      requestLocation();
-    }
-  }, [user, requestLocation]);
 
   // Connect socket and listen for live notifications
   useEffect(() => {
@@ -182,8 +169,9 @@ export function AuthProvider({ children }) {
     });
     localStorage.setItem('zhh_token', res.token);
     setToken(res.token);
-    setUser(res.user);
-    return res.user;
+    const me = await api.getMe();
+    setUser(me.user);
+    return me.user;
   };
 
   const logout = () => {

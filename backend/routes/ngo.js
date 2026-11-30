@@ -91,6 +91,11 @@ router.get('/central-redistribution', authenticateToken, authorizeRoles('NGO', '
       LEFT JOIN Volunteers v ON va.volunteer_id = v.id
       LEFT JOIN Users vu ON v.user_id = vu.id
       LEFT JOIN Location_Tracking lt ON va.id = lt.assignment_id
+        AND lt.status_label LIKE 'Live GPS:%'
+        AND lt.id = (
+          SELECT MAX(id) FROM Location_Tracking
+          WHERE assignment_id = va.id AND status_label LIKE 'Live GPS:%'
+        )
       ORDER BY r.id DESC
     `);
 
@@ -182,7 +187,10 @@ router.put('/donations/:id/verify', authenticateToken, authorizeRoles('NGO', 'AD
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('donation:updated', updatedDonation);
+      io.to('role_RECEIVER')
+        .to('role_NGO')
+        .to(`user_${donation.donor_user_id}`)
+        .emit('donation:updated', updatedDonation);
     }
 
     return res.json({ message: `Donation ${status.toLowerCase()} successfully.`, donation: updatedDonation, sms: smsResult });
@@ -319,12 +327,6 @@ router.post('/requests/:id/assign-volunteer', authenticateToken, authorizeRoles(
     if (!volunteer) {
       return res.status(404).json({ error: 'Selected volunteer not found' });
     }
-    const initVolLat = volunteer.current_lat != null ? volunteer.current_lat : volunteer.user_latitude;
-    const initVolLng = volunteer.current_lng != null ? volunteer.current_lng : volunteer.user_longitude;
-    if (!isValidCoordinates(initVolLat, initVolLng)) {
-      return res.status(409).json({ error: 'The selected volunteer has no current GPS location. Ask them to enable location access before assigning this delivery.' });
-    }
-
     const assignmentCode = 'ASN-' + Math.floor(100000 + Math.random() * 900000);
     const ngoId = req.ngo ? req.ngo.id : null;
 
@@ -366,24 +368,6 @@ router.post('/requests/:id/assign-volunteer', authenticateToken, authorizeRoles(
       SET status = 'VOLUNTEER_ASSIGNED', updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `, [requestId]);
-
-    // Initial Location Tracking record
-    const distRem = calculateHaversineDistance(initVolLat, initVolLng, request.pickup_lat, request.pickup_lng);
-
-    const existingTrack = get('SELECT id FROM Location_Tracking WHERE assignment_id = ?', [assignmentId]);
-    if (existingTrack) {
-      run(`
-        UPDATE Location_Tracking
-        SET volunteer_id = ?, current_lat = ?, current_lng = ?, distance_remaining_km = ?, eta_minutes = ?, status_label = 'Volunteer Assigned'
-        WHERE id = ?
-      `, [volunteer.id, initVolLat, initVolLng, distRem, Math.round(distRem * 3), existingTrack.id]);
-    } else {
-      run(`
-        INSERT INTO Location_Tracking (
-          assignment_id, volunteer_id, current_lat, current_lng, speed_kmh, distance_remaining_km, eta_minutes, status_label
-        ) VALUES (?, ?, ?, ?, 25.0, ?, ?, 'Volunteer Assigned')
-      `, [assignmentId, volunteer.id, initVolLat, initVolLng, distRem, Math.round(distRem * 3)]);
-    }
 
     // History log
     run(`

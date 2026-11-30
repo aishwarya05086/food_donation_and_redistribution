@@ -8,6 +8,9 @@ class SocketService {
   connect() {
     if (!this.socket) {
       this.socket = io('/', {
+        auth: {
+          token: localStorage.getItem('zhh_token')
+        },
         transports: ['websocket', 'polling'],
         reconnectionAttempts: 5,
         reconnectionDelay: 1000

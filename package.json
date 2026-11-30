@@ -6,8 +6,7 @@
     "node": ">=22.5.0"
   },
   "scripts": {
-    "prestart": "npm run build",
-    "start": "node backend/server.js",
+    "start": "npm run dev",
     "dev": "node scripts/dev.js",
     "dev:backend": "node --watch backend/server.js",
     "dev:frontend": "npm --prefix frontend run dev",

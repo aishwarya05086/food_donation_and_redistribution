@@ -38,14 +38,13 @@ The application provides automated GPS proximity discovery, real-time Socket.IO 
   9. People Served Estimation
   10. Food Description
   11. Photo Upload
-  12. Pickup Address
-  13. Interactive Leaflet GPS Pin Drop & Browser Geolocation
+  12. Pickup Address with current GPS, address geocoding, or draggable map marker
   14. Contact Phone Number
   15. Storage Instructions & Safety Confirmation Checkbox
 - Donor Dashboard: Real-time statistics, food availability statuses, cancellation, modification, and complete audit history logs.
 
 ### 🏠 Receiver Module
-- Browser Geolocation API permission request on dashboard load.
+- Optional Browser Geolocation with manual address search and interactive map selection.
 - **"Available Surplus Food Near You"** GPS radar with interactive OpenStreetMap (Leaflet.js) and card view.
 - Distance filters (Within 2 km, 5 km, 10 km, 20 km, 50 km).
 - Dietary filters (Pure Veg, Non-Veg, Recently Prepared).
@@ -67,14 +66,16 @@ The application provides automated GPS proximity discovery, real-time Socket.IO 
   2. `PICKED_UP` (Food collected, inspected, and packed)
   3. `EN_ROUTE_DELIVERY` (In transit to orphanage)
   4. `DELIVERED` (Handed over at destination)
-- Live GPS tracking broadcaster via WebSockets.
-- Built-in GPS Movement Simulator to demonstrate real-time marker animation on maps.
+- Live GPS updates from `watchPosition()` only during an active assigned delivery; updates stop when the delivery ends.
 
 ### 📍 GPS Tracking & Leaflet Maps
 - OpenStreetMap tiles with custom SVG map pins (🍲 Donor, 🏠 Receiver, 🛵 Live Volunteer, 📍 User).
-- Dynamic polyline route paths.
-- Turn-by-turn ETA calculations with urban traffic speed calibration.
-- Real-time volunteer position streaming via Socket.IO.
+- Current-location reverse geocoding and manual address lookup through a backend-proxied OpenStreetMap Nominatim service.
+- Manual forward searches retain the exact typed address and let users choose among up to five matching locations.
+- Click or drag the map marker to refine a selected location; typed addresses must be geocoded before submission.
+- Real volunteer position streaming through authenticated Socket.IO tracking rooms; only associated delivery participants can join.
+- Straight-line distances use the Haversine formula and are labeled separately from available road-routing distances.
+- GPS works on HTTPS or localhost. If permission/device GPS is unavailable, users can search an address or choose a map point.
 
 ### ⏱️ Smart Food Expiry & Safety Engine
 - Dynamic countdown calculation:
@@ -101,7 +102,7 @@ The application provides automated GPS proximity discovery, real-time Socket.IO 
 
 ## 📋 4. Default Evaluation Demo Accounts
 
-All demo accounts use password: `password123`
+The non-administrator demo accounts use password: `password123`.
 
 | Role | Email | Organization / Name | Details |
 |------|-------|---------------------|---------|
@@ -109,27 +110,28 @@ All demo accounts use password: `password123`
 | **RECEIVER** | `receiver@zerohunger.org` | Hope Haven Children Orphanage | Needs food for 65 children |
 | **NGO** | `ngo@zerohunger.org` | Feeding Hands Relief Foundation | Central coordinator |
 | **VOLUNTEER** | `volunteer@zerohunger.org` | Rahul Sharma (Bike) | Active delivery rider |
-| **ADMIN** | `admin@zerohunger.org` | Zero Hunger Hub Superadmin | Global oversight |
+
+Administrator credentials are not demo credentials; configure them with `ADMIN_USERNAME` and `ADMIN_PASSWORD` in the ignored root `.env` file.
 
 ---
 
 ## ⚡ 5. Quick Start Instructions
 
 ### Running the Application:
-```bash
-# 1. Start the backend server (serves API and built frontend on port 5000):
+```powershell
+notepad backend/.env
+# Set ADMIN_PASSWORD to a unique password of at least 16 characters.
+# Set JWT_SECRET to the output of:
+node -p "require('node:crypto').randomBytes(48).toString('hex')"
+# Then, from the project root:
 npm start
-
-# 2. Open in your browser:
-http://localhost:5000
 ```
 
-### Running Frontend Development Mode (Optional):
-```bash
-# In frontend directory:
-npm run dev
-# Opens Vite dev server on http://localhost:5173 (proxies to port 5000)
-```
+- Frontend: http://localhost:5173 (or the free port printed at startup)
+- Backend API: http://localhost:5000 (or the free port printed at startup)
+- If an unrelated process occupies the preferred backend port, it is left untouched and the app uses another free port; the frontend API and Socket.IO proxy follow that port. A current Zero Hunger Hub backend is reused. If an older Zero Hunger Hub backend is detected, startup stops with instructions rather than launching a duplicate.
+
+The existing `backend/.env` file is ignored by Git and is the configuration source for both the backend and root launcher; do not create another `.env` file. The configured `ADMIN_PASSWORD` is applied to the administrator account when the backend starts. Keep both secrets private and do not commit the env file. Changing `JWT_SECRET` causes users with existing login tokens to sign in again; it does not delete or change their accounts.
 
 ### Running the 16-Step End-to-End Scenario Verification Test:
 ```bash
@@ -143,13 +145,13 @@ npm run test:scenario
 The project has passed automated testing of all 16 steps:
 1. **Step 1**: Donor logs into Zero Hunger Hub.
 2. **Step 2 & 3**: Donor uploads 30 kg surplus wedding feast, prep time, consume-before time, and GPS location. System saves donation with unique code `DON-XXXXXX`.
-3. **Step 4**: Nearby orphanages and NGOs discover the 30 kg donation within 2.6 km with safe time confirmed.
+3. **Step 4**: Nearby orphanages and NGOs discover the 30 kg donation using the straight-line distance calculated from its saved coordinates.
 4. **Step 5**: Orphanage requests 10 kg of food. System evaluates transit feasibility and creates request `REQ-XXXXXX`.
 5. **Step 6 & 7**: NGO coordinates and dispatches volunteer Rahul Sharma (Bike).
 6. **Step 8**: Volunteer accepts task.
 7. **Step 9**: Volunteer navigates to marriage hall (`EN_ROUTE_PICKUP`).
 8. **Step 10**: Volunteer inspects and collects 10 kg food, updating status to `PICKED_UP`.
-9. **Step 11 & 12**: Receiver and NGO track volunteer live location, remaining distance (2.6 km), and ETA (~10 mins).
+9. **Step 11 & 12**: Receiver and NGO track the volunteer's live location, calculated remaining distance, and ETA when available.
 10. **Step 13**: Volunteer delivers 10 kg to orphanage (`DELIVERED`).
 11. **Step 14**: Receiver confirms delivery receipt with feedback.
 12. **Step 15**: System automatically updates donation quantity: **30 kg - 10 kg = 20 kg remaining**!
